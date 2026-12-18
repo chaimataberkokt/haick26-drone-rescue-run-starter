@@ -1,1 +1,15 @@
-Training seeds [1002, 2019, 3016] mean costs [0.77257621 0.73322097 0.77507022 0.16963153 0.17640265 0.20999909] chosen folder runs/0/3
+V2 used 150 paired training episodes on 75 public maps, then 24 steering trials on 12 hard training maps. The selected checkpoint started from a 25% interpolation toward round five and minimized cost among eight hard-map candidates. Validation was used for checkpoint selection.
+Validation, feasible and mean J
+V1                 27/30  0.36195
+Round 2            25/30  0.47197
+Round 5            24/30  0.48018
+Mean of rounds     26/30  0.40878
+Round 3 elite      23/30  0.58890
+Round 4 elite      23/30  0.60402
+10% interpolation  27/30  0.35491
+25% interpolation  26/30  0.38992
+Focused steering   30/30  0.18180
+Sample, feasible and mean J
+V1                 22/25  0.38998
+10% interpolation  24/25  0.25673
+Focused steering   23/25  0.30521

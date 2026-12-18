@@ -1,25 +1,29 @@
 # Rescue Run baseline
 
-Run commands from the extracted folder. The starter's root agent.py is a template. Our selected agent lives in baseline/. The enclosed submission.zip is the exact four-file competition archive. Keep your team repository private.
+The current revision is V2. Git history preserves older versions. The trained policy is in baseline/. The root agent.py is the official starter template. Use the explicit agent path below.
 
-## Quick start on Windows
+## Windows setup
+Run from the repository root with Python 3.11.
+
 ```powershell
 py -3.11 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install numpy==2.2.6 gymnasium==1.4.0 PyYAML==6.0.2
-.\.venv\Scripts\python.exe evaluate_local.py --agent-file baseline/agent.py --seed-set sample --max-seeds 1
 .\.venv\Scripts\python.exe evaluate_local.py --agent-file baseline/agent.py --seed-set val
-.\.venv\Scripts\python.exe package.py --output rebuilt.zip
+.\.venv\Scripts\python.exe evaluate_local.py --agent-file baseline/agent.py --seed-set sample
+.\.venv\Scripts\python.exe package.py
 ```
 
-## How it works
-Six learned parameters score checkpoint choices and HOLD. Eleven control speed, steering and climb using engineered features including three forward LiDAR rays. Cross-entropy search samples 80 candidates per generation and updates its distribution from the top 12. Initial training uses simplified random routes and obstacle approaches. One refinement round evaluated six policies on official training maps 1002, 2019 and 3016. Candidate 3 was selected. The organizers decide learned-only compliance.
+The final command builds submission.zip from the 4 runtime files. Upload only that ZIP to the competition. To benchmark in parallel use python bench.py --split val --workers 4 with the same environment.
 
-## Reproduction
-Use the virtual environment's Python for each command. Run in order. Repeating training overwrites generated runs at matching paths. The selected baseline stays separate.
+## Training
+The 31 learned coefficients use task features, battery, damage, 32 LiDAR rays pooled into sectors and three smoothed sensor and steering features. The climb output remains saturated at maximum. Organizer compliance review still applies.
 
-1. python train.py creates runs/initial.
-2. python refine.py 1 generates six candidates in runs/0 and prints the winner.
-3. python bench.py runs/0/3 val evaluates the originally selected candidate index in parallel. Check actual results before packaging a new run.
-4. python package.py runs/0/3 --output candidate.zip packages that candidate. Without a folder argument, package.py uses baseline/.
+1. Run python train.py for five rounds of paired random search. The fixed 17 initial CEM values in train.py keep retraining independent of the current checkpoint. Each mirrored pair sees the same three maps. The entire search uses 75 distinct public training maps.
+2. Run python refine.py. It calls export_policy.py to reconstruct candidates from the default training seed and logs, then tests eight variations on hard training maps. Use default seed 26 and runs/search for this pipeline.
+3. Run python bench.py --folder runs/search/focus.npy --split val to compare your result.
+4. Run python package.py --checkpoint runs/search/focus.npy --output candidate.zip to package a new run separately.
 
-The original training used Python 3.12 and NumPy 2.3.5. Numerical versions can affect retraining. Historical reports show 27/30 feasible on validation (mean J 0.3619) and 22/25 on sample (0.3900). These are local scores. The original.csv report is for the earlier policy before refinement.
+Training overwrites generated files in runs/search. The shipped model stays in baseline/best_weights. Training used Python 3.12 and NumPy 2.3.5. Retraining under different versions can change the result.
+
+## Evaluation
+reports/original.csv is the V1 validation reference. reports/val.csv and reports/sample.csv are V2 local results. Validation was used for selection. The selected policy achieved 30/30 feasible on validation and 23/25 on sample. Sample seeds 6003 and 6006 timed out without completing mandatory tasks. The alternative 10% blend did better on sample but worse on validation. Private scores remain unknown.

@@ -1,31 +1,40 @@
-# Incremental pushes for a private team clone of the starter
+# Update an existing V1 team clone
 
-Start on a clean branch in a private clone, with no staged changes. Verify origin points to your team. Copy only the project additions listed below from the extracted folder. Do not overwrite existing team work. Run each command separately. Stop if any command fails. Each push publishes the commits on this branch so far.
+Run from the existing repository root in PowerShell. Download RescueRun-Changes.zip to Downloads. Start with a clean working tree and confirm that origin/dev contains V1. If your team uses main after merging V1, replace origin/dev with origin/main. Stop on errors.
 
 ```powershell
 git status --short
 git remote -v
-git switch -c feature/rescue-baseline
-git add -- baseline/agent.py baseline/helpers.py baseline/best_weights/config.json baseline/best_weights/model.bin
-git commit -m "Add trained dispatch and flight policy with V2 adapter"
-git push -u origin feature/rescue-baseline
-
-git add -- package.py
-git commit -m "Package the four competition files"
-git push
-
-git add -- train.py export_policy.py
-git commit -m "Train and export CEM policies"
-git push
-
-git add -- bench.py refine.py
-git commit -m "Refine candidates on public training maps and benchmark policies"
-git push
-
-git add -- reports BASELINE.md GIT_STEPS.md
-git commit -m "Document reproduction and public evaluation results"
-git push
-git status --short
+git fetch origin
+git branch -r
+git switch --no-track -c feature/upgrade-policy origin/dev
+Test-Path .\baseline\best_weights\model.bin
 ```
 
-The starter ignores ZIP files. Leave submission.zip out of Git and upload it separately to the private competition dataset. Open a pull request from the feature branch to your team branch after review.
+Continue only if True. This overwrites the 15 V1 files in the update. The original versions remain in the base commit.
+
+```powershell
+Expand-Archive -LiteralPath "$HOME\Downloads\RescueRun-Changes.zip" -DestinationPath . -Force
+git status --short
+git diff --stat
+python package.py
+python evaluate_local.py --agent-file baseline/agent.py --seed-set sample --max-seeds 1
+```
+
+Use your configured Python environment. Expect only M entries. If there are other changes, check them before staging. The ZIP is generated locally and ignored by Git.
+
+```powershell
+git add -u -- baseline package.py
+git commit -m "Update the learned policy, weights and packaging"
+git push -u origin feature/upgrade-policy
+git add -u -- train.py refine.py export_policy.py bench.py
+git commit -m "Use paired random search and refine steering on hard maps"
+git push
+git add -u -- reports BASELINE.md GIT_STEPS.md
+git commit -m "Update validation results and reproduction instructions"
+git push
+git status -sb
+git log --oneline -3
+```
+
+Open a pull request to the branch used as your base. No new repository or version-specific folders are needed.
