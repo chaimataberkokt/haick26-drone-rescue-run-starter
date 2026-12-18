@@ -1,4 +1,4 @@
-"""Build an exact four-entry ZIP and verify its archive paths."""
+"""Package only trained neural actors and their V2 interface."""
 import argparse
 import json
 from pathlib import Path
@@ -11,7 +11,8 @@ def build(weights,output):
     base=Path(__file__).resolve().parent/'baseline'
     with np.load(weights/'model.bin',allow_pickle=False) as z:
         shapes={k:list(z[k].shape) for k in z.files}
-        assert all(np.isfinite(z[k]).all() for k in z.files)
+        if len(z.files)!=12 or not all(np.isfinite(z[k]).all() for k in z.files):
+            raise ValueError("Expected two finite three-layer neural networks")
     if shapes!=json.loads((weights/'config.json').read_text())['shapes']:
         raise ValueError('Wrong model configuration')
     with ZipFile(output,'w') as archive:

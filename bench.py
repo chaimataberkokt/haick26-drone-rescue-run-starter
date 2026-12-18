@@ -1,11 +1,10 @@
-"""Use the starter's unmodified evaluate_one for each episode."""
+"""Benchmark a pure RL submission via the original direct control evaluator."""
 import os
 os.environ['OPENBLAS_NUM_THREADS']='1'
 from pathlib import Path
 from concurrent.futures import ProcessPoolExecutor
 import argparse,csv,statistics
 import evaluate_local as ev
-import numpy as np
 
 def test(job):
     folder,seed,diff=job
