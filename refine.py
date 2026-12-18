@@ -1,83 +1,100 @@
-"""On-policy recurrent PPO using complete simulator episodes."""
-from train import rollout,network,batch,TEMP,STD,export
-from baseline.helpers import Policy
-from concurrent.futures import ProcessPoolExecutor
-from pathlib import Path
+"""On-policy joint PPO using the unchanged official training environment and rewards."""
+import os
+os.environ['OPENBLAS_NUM_THREADS']='1'
 import numpy as np
+from baseline.helpers import Policy,tokens,flight_input
+from concurrent.futures import ProcessPoolExecutor
 import argparse
+from pathlib import Path
+
+SIGMA=.09
 
 def episode(job):
+    from rescue_run.env.gym_training_v2 import DroneRescueTrainingV2Env
     params,seed,diff,random_seed=job
-    np.random.seed(random_seed)
-    return rollout(seed,diff,Policy(params),True)
+    rng=np.random.default_rng(random_seed)
+    net=Policy(params)
+    env=DroneRescueTrainingV2Env(split='train')
+    x,_=env.reset(seed=seed,options={'map_seed':seed,'difficulty':diff})
+    rows=[]
+    while True:
+        tasks=tokens(x)
+        logits=net.forward('route',tasks).ravel()
+        logits[:6]=np.where(tasks[:6,6]>.5,logits[:6],-np.inf)
+        p=np.exp(logits-logits.max())
+        k=rng.choice(7,p=p/p.sum())
+        obs=flight_input(x,tasks[k])
+        raw=rng.normal(np.tanh(net.forward('flight',obs)),SIGMA).astype(np.float32)
+        action=np.zeros(10,np.float32)
+        action[k]=1
+        action[7:]=raw.clip(-1,1)
+        nx,r,term,trunc,info=env.step(action)
+        rows.append((x,tasks,k,obs,raw,r))
+        x=nx
+        if term or trunc:
+            break
+    env.close()
+    return tuple(np.asarray(a) for a in zip(*rows))
 
-def collect(folder,iteration,workers):
+def fit(args):
+    import torch as t
+    from train import mlp
+    from export_policy import load,export
     from evaluate_local import public_seeds
-    with np.load(Path(folder)/'model.bin',allow_pickle=False) as z:
-        p=dict(z)
+    t.manual_seed(956)
+    rng=np.random.default_rng(956)
+    route,flight=load(args.flight)
+    critic=mlp(112,1)
+    opt=t.optim.Adam([{'params':route.parameters(),'lr':.0004},
+                      {'params':flight.parameters(),'lr':.00012},
+                      {'params':critic.parameters(),'lr':.001}])
     maps=public_seeds('train')
-    rng=np.random.default_rng(381+iteration)
-    indices=[25*g+i for g in [0,1,2] for i in rng.choice(25,5,replace=False)]
-    jobs=[(p,*maps[i],int(rng.integers(2**30))) for i in indices]
-    with ProcessPoolExecutor(workers) as pool:
-        for i,ep in enumerate(pool.map(episode,jobs)):
-            np.savez(f'runs/roll{iteration}_{i}.npz',*ep)
-            print(iteration,jobs[i][1],len(ep[0]),-ep[-1].sum(),flush=True)
-
-def update(model,iteration):
-    import torch
-    from torch.distributions import Categorical, Normal
-    episodes=[]
-    for i in range(15):
-        with np.load(f'runs/roll{iteration}_{i}.npz') as z:
-            episodes.append(tuple(z[k] for k in z.files))
-    data=batch(episodes)
-    x,slot,cmd,r,route,flight,mask=data
-    valid=mask.bool()
-    def evaluate():
-        logits,mean,v=model(data)
-        discrete=Categorical(logits=logits/TEMP)
-        control=Normal(mean,torch.from_numpy(STD))
-        # Store the pre-clip Gaussian draw. The simulator sees its clipped image.
-        logp=discrete.log_prob(slot)+control.log_prob(cmd).sum(-1)
-        return logp,v
-    with torch.no_grad():
-        old,values=evaluate()
-        adv=torch.zeros_like(r)
-        last=next_v=0.
-        for i in reversed(range(r.size(1))):
-            delta=r[:,i]+.998*next_v-values[:,i]
-            last=(delta+.998*.97*last)*mask[:,i]
-            adv[:,i]=last
-            next_v=values[:,i]*mask[:,i]
-        target=values+adv
-        a=adv[valid]
-        a=(a-a.mean())/(a.std()+1e-7)
-    opt=torch.optim.Adam(model.parameters(),lr=.00025)
-    for epoch in range(4):
-        logp,v=evaluate()
-        ratio=(logp[valid]-old[valid]).exp()
-        policy=-torch.minimum(ratio*a,ratio.clamp(.85,1.15)*a).mean()
-        loss=policy+.5*(target[valid]-v[valid]).square().mean()
-        opt.zero_grad()
-        loss.backward()
-        torch.nn.utils.clip_grad_norm_(model.parameters(),.5)
-        opt.step()
-        print('update',iteration,epoch,float(loss.detach()),flush=True)
-    export(model,f'runs/ppo{iteration+1}')
-
-def main(args):
-    import torch
-    model=network()
-    model.load_state_dict(torch.load('runs/imitation.pt',map_location='cpu',weights_only=True))
-    for i in range(args.rounds):
-        if not (i==0 and args.reuse_first):
-            collect('runs/imitation' if i==0 else f'runs/ppo{i}',i,args.workers)
-        update(model,i)
+    order=np.stack([rng.permutation(25)+i*25 for i in range(3)],1)
+    out=Path(args.out)
+    with ProcessPoolExecutor(args.workers) as pool:
+        for iteration in range(args.rounds):
+            weights=export(route,flight,out/f'policy{iteration}')
+            ids=order[(np.arange(5)+5*iteration)%25].ravel()
+            jobs=[(weights,*maps[i],int(rng.integers(2**31))) for i in ids]
+            eps=list(pool.map(episode,jobs))
+            print(iteration,[(job[1],round(-ep[-1].sum().item(),4)) for job,ep in zip(jobs,eps)],flush=True)
+            x,tasks,k,obs,raw,r=[t.as_tensor(np.concatenate(a)) for a in zip(*eps)]
+            def logprob():
+                logits=route(tasks).squeeze(-1)
+                mask=t.cat((tasks[:,:6,6]>.5,t.ones((len(x),1),dtype=t.bool)),1)
+                cat=t.distributions.Categorical(logits=logits.masked_fill(~mask,-1e9))
+                mu=flight(obs).tanh()
+                return cat.log_prob(k.long())+t.distributions.Normal(mu,SIGMA).log_prob(raw).sum(1)
+            with t.no_grad():
+                old=logprob()
+                v=critic(x).flatten()
+                adv=t.zeros_like(v)
+                end=0
+                for ep in eps:
+                    start=end
+                    end+=len(ep[0])
+                    last=nxt=0.
+                    for i in reversed(range(start,end)):
+                        last=r[i]+.998*(nxt+.97*last)-v[i]
+                        adv[i]=last
+                        nxt=v[i]
+                target=v+adv
+                adv=(adv-adv.mean())/(adv.std()+1e-7)
+            for _ in range(4):
+                ratio=(logprob()-old).exp()
+                loss=-t.minimum(adv*ratio,adv*ratio.clamp(.8,1.2)).mean()
+                loss+=.5*(target-critic(x).flatten()).square().mean()
+                opt.zero_grad()
+                loss.backward()
+                for m in [route,flight,critic]:
+                    t.nn.utils.clip_grad_norm_(m.parameters(),.5)
+                opt.step()
+            export(route,flight,out/f'policy{iteration+1}')
 
 if __name__=='__main__':
-    parser=argparse.ArgumentParser()
-    parser.add_argument('--rounds',type=int,default=2)
-    parser.add_argument('--workers',type=int,default=7)
-    parser.add_argument('--reuse-first',action='store_true')
-    main(parser.parse_args())
+    p=argparse.ArgumentParser()
+    p.add_argument('--workers',type=int,default=6)
+    p.add_argument('--rounds',type=int,default=5)
+    p.add_argument('--flight',default='runs/flight180.pt')
+    p.add_argument('--out',default='runs')
+    fit(p.parse_args())
