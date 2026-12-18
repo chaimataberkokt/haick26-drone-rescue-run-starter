@@ -12,10 +12,11 @@ class Agent:
     def load_policy(self, config):
         root = Path(__file__).resolve().parent / "best_weights"
         meta = json.loads((root / "config.json").read_text(encoding="utf-8"))
-        weights = np.fromfile(root / "model.bin", dtype=meta["dtype"])
-        if weights.size != meta["parameters"] or not np.isfinite(weights).all():
-            raise ValueError("Unexpected model size")
-        return Policy(weights)
+        with np.load(root / "model.bin", allow_pickle=False) as archive:
+            params = {name: archive[name] for name in archive.files}
+        if {key:list(a.shape) for key,a in params.items()} != meta["shapes"]:
+            raise ValueError("Model shape mismatch")
+        return Policy(params)
 
     def reset(self):
         self.adapter.reset()
