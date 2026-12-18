@@ -5,13 +5,10 @@ from pathlib import Path
 from concurrent.futures import ProcessPoolExecutor
 import argparse,csv,statistics
 import evaluate_local as ev
-from train import run
 import numpy as np
 
 def test(job):
     folder,seed,diff=job
-    if folder.suffix=='.npy':
-        return run((np.load(folder),seed,diff))
     return ev.evaluate_one(ev.load_agent(folder/'agent.py'),*ev.read_config(),seed,diff)
 
 def evaluate(folder, split, output, workers):
