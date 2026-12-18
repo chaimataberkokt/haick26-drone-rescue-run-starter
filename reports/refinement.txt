@@ -1,15 +1,12 @@
-V2 used 150 paired training episodes on 75 public maps, then 24 steering trials on 12 hard training maps. The selected checkpoint started from a 25% interpolation toward round five and minimized cost among eight hard-map candidates. Validation was used for checkpoint selection.
-Validation, feasible and mean J
-V1                 27/30  0.36195
-Round 2            25/30  0.47197
-Round 5            24/30  0.48018
-Mean of rounds     26/30  0.40878
-Round 3 elite      23/30  0.58890
-Round 4 elite      23/30  0.60402
-10% interpolation  27/30  0.35491
-25% interpolation  26/30  0.38992
-Focused steering   30/30  0.18180
-Sample, feasible and mean J
-V1                 22/25  0.38998
-10% interpolation  24/25  0.25673
-Focused steering   23/25  0.30521
+Local checkpoint comparison. Lower mean cost is better.
+Policy           Validation     Mean J     Sample      Mean J
+V2                30/30         0.18180    23/25       0.30521
+V3 imitation      29/30         0.22774    24/25       0.23407
+V3 PPO round 1    30/30         0.17058    23/25       0.29951
+V3 PPO round 2    30/30         0.17693    24/25       0.24674
+
+Selected round 2 for its higher overall feasibility across the two public splits.
+Both splits informed model selection. No private or official Docker evaluation.
+The remaining infeasible sample was seed 6006 (time limit).
+Training used 15,778 teacher steps, then 17,853 PPO steps across two batches.
+The exported model has 4,876 parameters. The critic stays in training.
