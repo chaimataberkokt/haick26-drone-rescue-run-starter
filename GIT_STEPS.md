@@ -1,40 +1,52 @@
-# Update an existing V1 team clone
+# Update your V2 clone on Windows
 
-Run from the existing repository root in PowerShell. Download RescueRun-Changes.zip to Downloads. Start with a clean working tree and confirm that origin/dev contains V1. If your team uses main after merging V1, replace origin/dev with origin/main. Stop on errors.
+Use the repo you pushed before. The update ZIP contains only replacements for the 15 tracked files from V2. Run each line separately in PowerShell. Stop on any error. Your working tree and index should be clean, and origin should be your team repo.
 
 ```powershell
 git status --short
 git remote -v
 git fetch origin
 git branch -r
-git switch --no-track -c feature/upgrade-policy origin/dev
-Test-Path .\baseline\best_weights\model.bin
+git branch -r --contains 903b4fe
 ```
 
-Continue only if True. This overwrites the 15 V1 files in the update. The original versions remain in the base commit.
+Choose a base containing V2. If your last PR is still open, start from origin/feature/upgrade-policy. If V2 is already merged, use origin/dev or origin/main as appropriate. A squash merge changes the commit ID, so check the files if needed. Use the same base for the PR. Do not create a new repository.
 
 ```powershell
-Expand-Archive -LiteralPath "$HOME\Downloads\RescueRun-Changes.zip" -DestinationPath . -Force
+$base = "origin/feature/upgrade-policy"
+git switch --no-track -c feature/recurrent-policy $base
+git show HEAD:baseline/best_weights/config.json
+```
+
+Check that the config says 31 parameters. The next command replaces V2 files in your working tree. Use only the changes archive.
+
+```powershell
+Expand-Archive -LiteralPath "$HOME\Downloads\RescueRun-V3-Changes.zip" -DestinationPath . -Force
 git status --short
 git diff --stat
 python package.py
+python -m zipfile -l submission.zip
 python evaluate_local.py --agent-file baseline/agent.py --seed-set sample --max-seeds 1
 ```
 
-Use your configured Python environment. Expect only M entries. If there are other changes, check them before staging. The ZIP is generated locally and ignored by Git.
+Expect 15 modified files. If Python needs dependencies, see BASELINE.md. Review changes before staging. The generated archive is ignored by Git.
 
 ```powershell
 git add -u -- baseline package.py
-git commit -m "Update the learned policy, weights and packaging"
-git push -u origin feature/upgrade-policy
+git commit -m "Deploy recurrent LiDAR policy and verify four-file packaging"
+git push -u origin feature/recurrent-policy
+
 git add -u -- train.py refine.py export_policy.py bench.py
-git commit -m "Use paired random search and refine steering on hard maps"
+git commit -m "Train from V2 demonstrations and fine-tune with recurrent PPO"
 git push
+
 git add -u -- reports BASELINE.md GIT_STEPS.md
-git commit -m "Update validation results and reproduction instructions"
+git commit -m "Record local evaluation results and reproduction steps"
 git push
+
 git status -sb
 git log --oneline -3
+git diff --stat "$base...HEAD"
 ```
 
-Open a pull request to the branch used as your base. No new repository or version-specific folders are needed.
+Open the PR against the base chosen above. Competition submission is separate. Upload only the tested submission.zip, with agent.py directly at its root.
