@@ -1,37 +1,47 @@
 {
-  "architecture": "conv-gru-16",
+  "architecture": "two-mlp-policy-gradient",
   "shapes": {
-    "skip": [
-      31
+    "route.0.weight": [
+      48,
+      11
     ],
-    "conv.weight": [
-      4,
+    "route.0.bias": [
+      48
+    ],
+    "route.2.weight": [
+      32,
+      48
+    ],
+    "route.2.bias": [
+      32
+    ],
+    "route.4.weight": [
       1,
+      32
+    ],
+    "route.4.bias": [
+      1
+    ],
+    "flight.0.weight": [
+      48,
+      42
+    ],
+    "flight.0.bias": [
+      48
+    ],
+    "flight.2.weight": [
+      32,
+      48
+    ],
+    "flight.2.bias": [
+      32
+    ],
+    "flight.4.weight": [
+      3,
+      32
+    ],
+    "flight.4.bias": [
       3
-    ],
-    "conv.bias": [
-      4
-    ],
-    "gru.weight_ih_l0": [
-      48,
-      78
-    ],
-    "gru.weight_hh_l0": [
-      48,
-      16
-    ],
-    "gru.bias_ih_l0": [
-      48
-    ],
-    "gru.bias_hh_l0": [
-      48
-    ],
-    "actor.weight": [
-      13,
-      16
-    ],
-    "actor.bias": [
-      13
     ]
   }
 }

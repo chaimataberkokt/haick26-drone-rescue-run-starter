@@ -20,7 +20,6 @@ class Agent:
 
     def reset(self):
         self.adapter.reset()
-        self.policy.reset()
 
     def act(self, observation):
         return self.adapter.act(observation)
