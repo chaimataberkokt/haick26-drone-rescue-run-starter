@@ -1,22 +1,38 @@
+"""Use the starter's unmodified evaluate_one for each episode."""
 import os
-os.environ["OPENBLAS_NUM_THREADS"]="1"
-from concurrent.futures import ProcessPoolExecutor
-import evaluate_local as ev
+os.environ['OPENBLAS_NUM_THREADS']='1'
 from pathlib import Path
-import sys,csv
-def test(args):
-    folder,seed,diff=args
-    return seed,diff,*ev.evaluate_one(ev.load_agent(Path(folder)/'agent.py'),*ev.read_config(),seed,diff)
+from concurrent.futures import ProcessPoolExecutor
+import argparse,csv,statistics
+import evaluate_local as ev
+from train import run
+import numpy as np
+
+def test(job):
+    folder,seed,diff=job
+    if folder.suffix=='.npy':
+        return run((np.load(folder),seed,diff))
+    return ev.evaluate_one(ev.load_agent(folder/'agent.py'),*ev.read_config(),seed,diff)
+
+def evaluate(folder, split, output, workers):
+    maps=ev.public_seeds(split)
+    output.parent.mkdir(exist_ok=True,parents=True)
+    with ProcessPoolExecutor(workers) as pool, output.open('w',newline='') as f:
+        writer=csv.writer(f)
+        writer.writerow(['seed','difficulty','feasible','J','status'])
+        rows=[]
+        jobs=[(folder,*m) for m in maps]
+        for m,r in zip(maps,pool.map(test,jobs)):
+            rows.append(r)
+            writer.writerow([*m,*r])
+            f.flush()
+    print(folder,split,sum(r[0] for r in rows),'/',len(rows),'mean J',statistics.mean(r[1] for r in rows),flush=True)
+
 if __name__=='__main__':
-    folder,split=sys.argv[1:3]
-    seeds=ev.public_seeds(split)[::int(sys.argv[3]) if len(sys.argv)>3 else 1]
-    with ProcessPoolExecutor(7) as pool:
-        results=[]
-        for row in pool.map(test,[(folder,*s) for s in seeds]):
-            print(row,flush=True)
-            results.append(row)
-    print('Feasible',sum(r[2] for r in results),'/',len(results),'Mean J',sum(r[3] for r in results)/len(results))
-    with open(split+'.csv','w',newline='') as f:
-        w=csv.writer(f)
-        w.writerow(['seed','difficulty','feasible','J','status'])
-        w.writerows(results)
+    p=argparse.ArgumentParser()
+    p.add_argument('--folder',type=Path,default=Path('baseline'))
+    p.add_argument('--split',choices=['sample','val','train'],default='val')
+    p.add_argument('--output',type=Path)
+    p.add_argument('--workers',type=int,default=7)
+    a=p.parse_args()
+    evaluate(a.folder,a.split,a.output or Path('runs')/(a.split+'.csv'),a.workers)
