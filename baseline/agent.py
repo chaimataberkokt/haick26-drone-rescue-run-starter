@@ -13,12 +13,13 @@ class Agent:
         root = Path(__file__).resolve().parent / "best_weights"
         meta = json.loads((root / "config.json").read_text(encoding="utf-8"))
         weights = np.fromfile(root / "model.bin", dtype=meta["dtype"])
-        if weights.size != meta["route"] + meta["flight"]:
+        if weights.size != meta["parameters"] or not np.isfinite(weights).all():
             raise ValueError("Unexpected model size")
-        return Policy(*np.split(weights, [meta["route"]]))
+        return Policy(weights)
 
     def reset(self):
         self.adapter.reset()
+        self.policy.reset()
 
     def act(self, observation):
         return self.adapter.act(observation)
