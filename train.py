@@ -1,166 +1,128 @@
-"""Collect V2 demonstrations and train the recurrent imitation policy."""
-import os
-os.environ['OPENBLAS_NUM_THREADS']='1'
+"""Randomly initialized PPO on a batched, goal-conditioned flight MDP."""
+import torch as t
+from torch import nn
 from pathlib import Path
-from concurrent.futures import ProcessPoolExecutor
 import argparse
-"""Learned linear heads with recurrent sensor features."""
-import numpy as np
+t.set_num_threads(1)
 
-class Teacher:
-    def __init__(self, weights):
-        self.w = weights
-        self.reset()
+def mlp(n,m):
+    return nn.Sequential(nn.Linear(n,48), nn.Tanh(), nn.Linear(48,32), nn.Tanh(), nn.Linear(32,m))
 
-    def reset(self):
-        self.history = np.zeros(3)
+class Flights:
+    """Parallel randomized approaches with randomized obstacle groups. Training only."""
+    def __init__(self,n):
+        self.n=n
+        self.rays=t.arange(32)*t.pi/16
+        self.state=t.zeros(n,14)
+        self.obsdata=t.zeros(n,3,4)
+        self.reset(t.ones(n,dtype=t.bool))
 
-    def __call__(self, x):
-        t = x[43:109].reshape(6, 11)
-        w = self.w
-        drain = 1 - x[36]
-        damage = x[38:42].sum()
-        scores = t[:, [2,4,5,7,0]] @ w[:5]
-        scores += t[:,8]*w[17] + t[:,10]*w[18] + t[:,5]*(drain*w[19] + damage*w[20])
-        logits = np.append(np.where(t[:,6] > .5, scores, -np.inf), w[5])
-        slot = logits.argmax()
-        task = np.vstack((t, np.zeros(11)))[slot]
-        angle = np.arctan2(task[1], task[0])
-        rays = (1 - x[:32])**2
-        front, left, right = rays[0], rays[1], rays[-1]
-        side = rays[2:9].max() - rays[24:31].max()
-        rear = rays[9:24].max()
-        near = max(front, left, right)
-        old, lateral, steering = self.history
-        self.history = .86*self.history + .14*np.array([near, side, x[110]])
-        a,b,c,d,e,f,g,h,i,j,k = w[6:17]
-        speed = (a + b*abs(angle) + c*front + d*task[3] +
-                 w[21]*drain + w[22]*damage + w[23]*old + w[24]*rear)
-        turn = (e*angle + f*x[110] + g*(left-right) + h*front +
-                w[25]*side + w[26]*old + w[27]*lateral + w[28]*steering)
-        climb = i + j*x[35] + k*front + w[29]*near + w[30]*drain
-        out = np.zeros(10, np.float32)
-        out[slot] = 1
-        out[7:] = np.clip([speed, turn, climb], -1, 1)
-        return out
+    def reset(self,mask):
+        n=int(mask.sum())
+        rand=lambda:t.rand(n)
+        distance=14+115*rand()
+        z=5+20*rand()*(rand()<.35)
+        init=t.zeros(n,14)
+        init[:,0]=distance
+        init[:,2]=(rand()-.5)*2*t.pi
+        init[:,3]=12*rand()
+        init[:,4]=z
+        objs=t.rand(n,3,4)
+        objs[:,:,0]=distance[:,None]*(.16+.68*objs[:,:,0])
+        objs[:,:,1]=(objs[:,:,1]-.5)*24
+        objs[:,:,2]=4+objs[:,:,2]*26
+        objs[:,:,3]=1.6+objs[:,:,3]*4
+        self.obsdata[mask]=objs
+        self.state[mask]=init
 
-START = [-3.070823327501093, 0.45421411078661883, 0.6688451071556734, 1.4670418410533799, 0.3104680440670178, -3.5031488291694344, 0.41210752719747135, -0.7070210859667811, 1.471554901365789, 0.4326141614640588, 0.4461018297005823, 0.6652195884647649, -2.470348913305169, 0.7237353604724917, 2.462585641433454, -0.15032831292954527, -0.25692119973093375, 0.011128216650574018, -0.01631358707069239, 0.09030523745136435, -0.024324443446806954, 0.023509733735584456, -0.021634122077904726, 0.050632545243936594, -0.006219018363518858, -0.2970610323080053, 0.11709850633638996, 0.03407729665108082, -0.017642741264376385, -0.018283797886125976, -0.014259636668593218]
+    def obs(self):
+        x,y,yaw,v,z,w,vz,ox,oy,height,age,*prev=self.state.T
+        a=yaw[:,None]+self.rays
+        p,q=a.cos(),a.sin()
+        ox,oy,height,radius=self.obsdata.unbind(2)
+        p,q=p[:,None],q[:,None]
+        along=ox[:,:,None]*p+oy[:,:,None]*q
+        disc=radius[:,:,None].square()-(oy[:,:,None]*p-ox[:,:,None]*q).square()
+        d=along-disc.clamp_min(0).sqrt()
+        lidar=t.where((disc>0)&(d>0)&(z[:,None]<height)[:,:,None],(d/30).clamp_max(1),1).amin(1)
+        dist=t.hypot(x,y)
+        angle=t.atan2(y,x)-yaw
+        return t.cat((lidar-1,t.stack([v/12,vz/3,((z-5)/5).clamp(-1,1),
+             angle.cos(),angle.sin(),(dist/250).clamp_max(1),(dist/30).clamp_max(1),*prev],1)),1)
 
-def rollout(seed, diff, policy, sample=False):
-    from rescue_run.env.gym_training_v2 import DroneRescueTrainingV2Env
-    env=DroneRescueTrainingV2Env(split="train")
-    x,_=env.reset(seed=seed,options={"map_seed":seed,"difficulty":diff})
-    rows=[]
-    for _ in range(1210):
-        if sample:
-            action, raw=policy.sample(x)
-        else:
-            action=policy(x)
-            raw=action[7:]
-        nxt,r,done,truncated,_=env.step(action)
-        rows.append((x,action[:7].argmax(),raw,r))
-        if done or truncated:
-            break
-        x=nxt
-    env.close()
-    return tuple(np.asarray(c) for c in zip(*rows))
+    def step(self,cmd):
+        x,y,yaw,v,z,w,vz,ox,oy,height,age,*prev=self.state.T
+        before=t.hypot(x,y)
+        speed,turn,climb=cmd.T
+        for _ in range(2):
+            v.add_((6*(speed+1)-v).clamp(-.2,.2))
+            w.add_((turn*t.pi/2-w)/6)
+            vz.add_((3*climb-vz)/6)
+            yaw.add_(.05*w)
+            dx=.05*v*yaw.cos()
+            dy=.05*v*yaw.sin()
+            x.sub_(dx); y.sub_(dy); self.obsdata[:,:,0].sub_(dx[:,None]); self.obsdata[:,:,1].sub_(dy[:,None])
+            z.add_(.05*vz).clamp_(0,25)
+            vz.masked_fill_((z>=25)|(z<=0),0)
+        self.state[:,11:]=cmd
+        age.add_(1)
+        after=t.hypot(x,y)
+        success=after<5
+        ox,oy,height,radius=self.obsdata.unbind(2)
+        clearance=t.maximum(t.hypot(ox,oy)-radius,z[:,None]-height).amin(1)
+        crash=clearance<.5
+        done=success|crash|(age>=160)
+        reward=(before-after)*.12-.018+success*4.-crash*7.-.045*(v/12).square()-.10*t.exp(-clearance.clamp_min(0)/2)
+        self.reset(done)
+        return reward,done
 
-def demo(pair):
-    seed,diff=pair
-    data=rollout(seed,diff,Teacher(np.asarray(START)))
-    np.savez(f'runs/demo{seed}.npz',**dict(zip(('x','slot','command','reward'),data)))
-    return seed,len(data[0])
-
-def collect(workers):
-    from evaluate_local import public_seeds
-    Path('runs').mkdir(exist_ok=True)
-    with ProcessPoolExecutor(workers) as pool:
-        for result in pool.map(demo,public_seeds('train')[::3]):
-            print(result,flush=True)
-
-from baseline.helpers import inputs, ROUTE, SPEED, TURN, CLIMB, S, T, C, TEMP, STD
-from export_policy import export
-
-def batch(episodes):
-    import torch
-    from torch.nn.utils.rnn import pad_sequence
-    rows=[]
-    for x,slot,cmd,r in episodes:
-        h=np.zeros(3,np.float32)
-        routes,flight=[],[]
-        for obs,k in zip(x,slot):
-            route,ft,h=inputs(obs,h)
-            routes.append(route)
-            flight.append(ft[k])
-        rows.append((x,slot,cmd,r,np.array(routes),np.array(flight),np.ones(len(x))))
-    return [pad_sequence([torch.as_tensor(i,dtype=torch.long if j==1 else torch.float32)
-            for i in items],batch_first=True) for j,items in enumerate(zip(*rows))]
-
-def network():
-    import torch
-    from torch import nn
-    import torch.nn.functional as F
-    torch.set_num_threads(2)
-    class ActorCritic(nn.Module):
-        def __init__(self):
-            super().__init__()
-            self.conv=nn.Conv1d(1,4,3,stride=2)
-            self.gru=nn.GRU(78,16,batch_first=True)
-            self.actor=nn.Linear(16,13)
-            self.critic=nn.Linear(16,1)
-            nn.init.normal_(self.actor.weight,std=.009)
-            nn.init.zeros_(self.actor.bias)
-            self.skip=nn.Parameter(torch.tensor(START,dtype=torch.float32))
-            # Move saturated climb to the edge of the clip range before imitation.
-            self.skip.data[14]=1.12
-
-        def forward(self,data):
-            x,slot,cmd,reward,route,ft,valid=data
-            b,n,_=x.shape
-            rays=F.pad(x[:,:,:32].reshape(b*n,1,32),(1,1),mode='circular')
-            conv=self.conv(rays).tanh().reshape(b,n,64)
-            u=torch.cat((conv,x[:,:,32:43],x[:,:,109:]),-1)
-            h,_=self.gru(u)
-            y=self.actor(h)
-            w=self.skip
-            score=(route*(w[ROUTE]+y[:,:,:9]).unsqueeze(2)).sum(-1)
-            score=score.masked_fill(x[:,:,49:109:11]<.5,-1e9)
-            logits=torch.cat((score,w[5]+y[:,:,9:10]),-1)
-            mean=torch.stack((ft[:,:,S]@w[SPEED],ft[:,:,T]@w[TURN],ft[:,:,C]@w[CLIMB]),-1)
-            return logits,(mean+y[:,:,10:]).clamp(-1,1),self.critic(h).squeeze(-1)
-    return ActorCritic()
-
-def imitate(epochs):
-    import torch
-    import torch.nn.functional as F
-    torch.manual_seed(73)
-    model=network()
-    episodes=[]
-    for path in sorted(Path('runs').glob('demo*.npz')):
-        with np.load(path) as z:
-            episodes.append(tuple(z[k] for k in ('x','slot','command','reward')))
-    if not episodes:
-        raise RuntimeError('Collect training demonstrations first')
-    data=batch(episodes)
-    optimizer=torch.optim.Adam(model.parameters(),lr=.001)
-    x,slot,cmd,reward,route,features,valid=data
-    mask=valid.bool()
-    for epoch in range(epochs):
-        logits,mean,v=model(data)
-        loss=F.cross_entropy(logits[mask]/.025,slot[mask])+40*F.mse_loss(mean[mask],cmd[mask])
-        optimizer.zero_grad()
-        loss.backward()
-        optimizer.step()
-        print(epoch,loss.item(),flush=True)
-    export(model,'runs/imitation')
-    torch.save(model.state_dict(),'runs/imitation.pt')
+def train(rounds,n):
+    t.manual_seed(211)
+    env=Flights(n)
+    actor=mlp(42,3)
+    critic=mlp(42,1)
+    opt=t.optim.Adam([*actor.parameters(),*critic.parameters()],lr=.002)
+    for i in range(rounds):
+        buf=[]
+        sigma=max(.15,.48-i*.001)
+        with t.no_grad():
+            for _ in range(64):
+                x=env.obs()
+                mu=actor(x).tanh()
+                u=mu+t.randn_like(mu)*sigma
+                r,end=env.step(u.clamp(-1,1))
+                buf.append((x,u,mu,critic(x).flatten(),r,end))
+            x,u,old,v,r,end=map(t.stack,zip(*buf))
+            nxt=critic(env.obs()).flatten()
+            adv=t.zeros_like(r)
+            last=0
+            for j in reversed(range(len(buf))):
+                live=(~end[j]).float()
+                last=r[j]+.99*live*(nxt+.95*last)-v[j]
+                adv[j]=last
+                nxt=v[j]
+            target=(v+adv).flatten()
+            advantage=((adv-adv.mean())/(adv.std()+1e-6)).flatten()
+            x,u,old=[a.flatten(0,1) for a in (x,u,old)]
+        for _ in range(4):
+            for idx in t.randperm(len(x)).split(2048):
+                pred=actor(x[idx]).tanh()
+                ratio=(((u[idx]-old[idx])**2-(u[idx]-pred)**2).sum(1)/(2*sigma**2)).exp()
+                a=advantage[idx]
+                loss=-t.minimum(ratio*a,ratio.clamp(.8,1.2)*a).mean()
+                loss+=.5*(critic(x[idx]).flatten()-target[idx]).square().mean()
+                opt.zero_grad()
+                loss.backward()
+                nn.utils.clip_grad_norm_(actor.parameters(),.5)
+                opt.step()
+        if (i+1)%10==0 or i+1==rounds:
+            print(i+1,'goal',int((r>1).sum()),'crash',int((r<-1).sum()),'end',int(end.sum()),'reward',round(float(r.mean()),4),flush=True)
+            t.save(actor.state_dict(),f'runs/flight{i+1}.pt')
 
 if __name__=='__main__':
     p=argparse.ArgumentParser()
-    p.add_argument('--workers',type=int,default=7)
-    p.add_argument('--reuse',action='store_true')
-    p.add_argument('--epochs',type=int,default=12)
+    p.add_argument('--rounds',type=int,default=180)
+    p.add_argument('--batch',type=int,default=256)
     args=p.parse_args()
-    if not args.reuse:
-        collect(args.workers)
-    imitate(args.epochs)
+    Path('runs').mkdir(exist_ok=True)
+    train(args.rounds,args.batch)
